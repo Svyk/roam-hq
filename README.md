@@ -4,6 +4,20 @@ A Roam Depot extension that paints an **HQ** chip on HQ for Action replica TODO 
 
 Replica identity is a bare `HQ::` child block under a TODO/DONE parent, plus an optional uid index on the `roam/hq/metadata` page. v1's only write is appending that `HQ::` child via the insert-marker command — never TODO/DONE, `BT_attr*`, or `#[[task-status/…]]`. See `docs/task-plugin-contract.md` for the coexistence boundary with Better Tasks, Task Status Tags, roam-auto-attribute, and roam-grid.
 
+## Install
+
+In the target Roam graph: **Settings → Roam Depot → Developer mode → Developer Extensions → Load extension**.
+
+Hosted URL (auto-starts):
+
+```
+https://svyk.github.io/roam-hq/
+```
+
+Include `https://`. Do not append `/extension.js`. Confirm `https://svyk.github.io/roam-hq/README.md` and `/extension.js` open publicly. Installs are per client (desktop, browser, phone each need the URL). Same-session stale cache: remove that exact URL entry and add it again.
+
+Local folder: repository root (the folder with `README.md` and `extension.js`), after `npm run build`. Local-folder mounts need a fresh filesystem grant every session.
+
 ## Commands
 
 - `HQ: today` — list replica task names (with any `BT_attrDue::` text), capped at 20. No network.
