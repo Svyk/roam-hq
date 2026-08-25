@@ -1,4 +1,4 @@
-/* Example Roam Extension v0.1.0 | MIT | generated; edit src/ */
+/* HQ Replica v0.1.0 | MIT | generated; edit src/ */
 
 // src/lifecycle.js
 function isPromiseLike(value) {
@@ -14,7 +14,7 @@ function createLifecycle() {
   const add = (disposer) => {
     if (typeof disposer !== "function") throw new TypeError("A disposer must be a function");
     if (disposed) {
-      void callSafely(disposer).catch((error) => console.error("[example-extension] Late cleanup failed", error));
+      void callSafely(disposer).catch((error) => console.error("[roam-hq] Late cleanup failed", error));
       return disposer;
     }
     disposers.push(disposer);
@@ -87,42 +87,424 @@ function createLifecycle() {
 
 // src/settings.js
 var SETTING_IDS = Object.freeze({
-  includeTimestamp: "include-timestamp"
+  enabled: "enabled",
+  chipLabel: "chip-label"
+});
+var SETTING_DEFAULTS = Object.freeze({
+  enabled: true,
+  chipLabel: "HQ"
 });
 async function initializeSettings(extensionAPI) {
-  if (extensionAPI.settings.canSet !== false && extensionAPI.settings.get(SETTING_IDS.includeTimestamp) == null) {
-    await extensionAPI.settings.set(SETTING_IDS.includeTimestamp, true);
+  if (extensionAPI.settings.canSet === false) return;
+  if (extensionAPI.settings.get(SETTING_IDS.enabled) == null) {
+    await extensionAPI.settings.set(SETTING_IDS.enabled, SETTING_DEFAULTS.enabled);
+  }
+  if (extensionAPI.settings.get(SETTING_IDS.chipLabel) == null) {
+    await extensionAPI.settings.set(SETTING_IDS.chipLabel, SETTING_DEFAULTS.chipLabel);
   }
 }
 function createSettingsPanel() {
   return {
-    tabTitle: "Example Extension",
+    tabTitle: "HQ Replica",
     settings: [
       {
-        id: SETTING_IDS.includeTimestamp,
-        name: "Include timestamp",
-        description: "Include the current time in the example command's console greeting.",
-        action: {
-          type: "switch",
-          onChange: (event) => {
-            console.info("[example-extension] Include timestamp:", event.target.checked);
-          }
-        }
+        id: SETTING_IDS.enabled,
+        name: "Enabled",
+        description: "Paint HQ chips on replica TODO blocks.",
+        action: { type: "switch" }
+      },
+      {
+        id: SETTING_IDS.chipLabel,
+        name: "Chip label",
+        description: "Text shown inside the replica chip.",
+        action: { type: "input" }
       }
     ]
   };
 }
 
-// src/feature.js
-function greeting(extensionAPI, now = /* @__PURE__ */ new Date()) {
-  const suffix = extensionAPI.settings.get(SETTING_IDS.includeTimestamp) ? ` at ${now.toLocaleTimeString()}` : "";
-  return `Hello from Example Extension${suffix}!`;
+// src/query.js
+var HQ_MARKER_PREFIX = "HQ::";
+var TODO_MACRO = "{{[[TODO]]}}";
+var DONE_MACRO = "{{[[DONE]]}}";
+var ROAM_UID_PATTERN = /^[A-Za-z0-9_-]{9}$/;
+function isHqChildString(value) {
+  return typeof value === "string" && value.startsWith(HQ_MARKER_PREFIX);
 }
-async function installExampleFeature({ extensionAPI, lifecycle }) {
-  await lifecycle.command(extensionAPI.ui.commandPalette, {
-    label: "Example Extension: Say hello",
-    callback: () => console.info(greeting(extensionAPI))
+function isTodoParentString(value) {
+  return typeof value === "string" && (value.startsWith(TODO_MACRO) || value.startsWith(DONE_MACRO));
+}
+function isBtAttrString(value) {
+  return typeof value === "string" && value.startsWith("BT_attr");
+}
+function stripTaskMacros(value) {
+  if (typeof value !== "string") return "";
+  return value.replace(/^\s*\{\{\[\[(?:TODO|DONE)\]\]\}\}/, "").replace(/\s+/g, " ").trim();
+}
+function parseDueFromChildren(childStrings) {
+  if (!Array.isArray(childStrings)) return null;
+  for (const child of childStrings) {
+    if (typeof child !== "string" || !child.startsWith("BT_attrDue::")) continue;
+    const due = child.slice("BT_attrDue::".length).trim();
+    return due === "" ? null : due;
+  }
+  return null;
+}
+function hqChildQuery() {
+  return `[:find ?uid ?string
+ :where
+ [?child :block/string ?childString]
+ [(clojure.string/starts-with? ?childString "HQ::")]
+ [?child :block/parent ?parent]
+ [?parent :block/uid ?uid]
+ [?parent :block/string ?string]]`;
+}
+function parseHqQueryRows(rows) {
+  if (!Array.isArray(rows)) return [];
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const [uid, string, childStrings] = row;
+    if (typeof uid !== "string" || typeof string !== "string" || seen.has(uid)) continue;
+    seen.add(uid);
+    items.push({
+      uid,
+      name: stripTaskMacros(string),
+      due: parseDueFromChildren(childStrings)
+    });
+  }
+  return items;
+}
+function unionReplicaUids(metadataUids, queryUids) {
+  const union = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const list of [metadataUids, queryUids]) {
+    if (!Array.isArray(list)) continue;
+    for (const uid of list) {
+      if (typeof uid !== "string" || uid === "" || seen.has(uid)) continue;
+      seen.add(uid);
+      union.push(uid);
+    }
+  }
+  return union;
+}
+function nodeString(node) {
+  return node?.[":block/string"] ?? node?.string ?? null;
+}
+function nodeChildren(node) {
+  const children = node?.[":block/children"] ?? node?.children;
+  return Array.isArray(children) ? children : [];
+}
+function parseMetadataUidList(pulledTree) {
+  const children = nodeChildren(pulledTree);
+  const hasSchemaVersion = children.some(
+    (child) => (nodeString(child) || "").startsWith("schema-version")
+  );
+  if (!hasSchemaVersion) return [];
+  const uids = [];
+  const push = (value) => {
+    if (typeof value === "string" && ROAM_UID_PATTERN.test(value) && !uids.includes(value)) {
+      uids.push(value);
+    }
+  };
+  for (const child of children) {
+    const string = nodeString(child) || "";
+    if (string.startsWith("schema-version")) continue;
+    if (/^uids?(?:-list)?\b/.test(string)) {
+      for (const entry of nodeChildren(child)) push(nodeString(entry));
+      continue;
+    }
+    push(string);
+  }
+  return uids;
+}
+async function pullMetadataPage(dataApi) {
+  if (typeof dataApi?.pull !== "function") return null;
+  return dataApi.pull(
+    "[:block/uid {:block/children [:block/uid :block/string {:block/children [:block/uid :block/string]}]}]",
+    [":node/title", "roam/hq/metadata"]
+  );
+}
+
+// src/ownership.js
+var STATUS_TAG_ONLY = /^\s*#\[\[task-status\/[^\]]+\]\]\s*$/;
+function resolveClassifier(windowLike, classifyBlock) {
+  if (typeof classifyBlock === "function") return { kind: "v2", classifyBlock };
+  const namespace = windowLike?.betterTasks;
+  if (typeof namespace?.v2?.classifyBlock === "function") {
+    return { kind: "v2", classifyBlock: namespace.v2.classifyBlock };
+  }
+  if (typeof namespace?.v1?.classifyBlock === "function") {
+    return { kind: "v1", classifyBlock: namespace.v1.classifyBlock };
+  }
+  return { kind: "absent", classifyBlock: null };
+}
+async function classifyOwnership(block, { windowLike, classifyBlock } = {}) {
+  const uid = block?.uid;
+  const string = typeof block?.string === "string" ? block.string : "";
+  if (typeof uid !== "string" || uid === "") return "unknown";
+  if (isBtAttrString(string) || STATUS_TAG_ONLY.test(string)) return "owned";
+  const provider = resolveClassifier(windowLike, classifyBlock);
+  if (provider.kind === "absent") {
+    return isTodoParentString(string) ? "ordinary" : "unknown";
+  }
+  if (provider.kind === "v1") return "unknown";
+  let classification;
+  try {
+    classification = await provider.classifyBlock(uid, { includeDescendants: true });
+  } catch {
+    return "unknown";
+  }
+  switch (classification?.kind) {
+    case "task-owned":
+      return "owned";
+    case "task":
+      return "ordinary";
+    case "ordinary":
+      if (classification.containsManagedTasks) return "owned";
+      return isTodoParentString(string) ? "ordinary" : "unknown";
+    default:
+      return "unknown";
+  }
+}
+
+// src/commands.js
+var COMMAND_LABELS = Object.freeze({
+  today: "HQ: today",
+  insertMarker: "HQ: insert marker",
+  version: "HQ: version"
+});
+var TODAY_LIMIT = 20;
+function notify(windowLike, message) {
+  const izi = windowLike?.iziToast;
+  if (typeof izi?.show === "function") {
+    try {
+      izi.show({ message });
+      return;
+    } catch {
+    }
+  }
+  console.info(message);
+}
+async function showToday({ roamAlphaAPI, windowLike }) {
+  const data = roamAlphaAPI?.data;
+  if (typeof data?.q !== "function") return;
+  let rows;
+  try {
+    rows = await data.q(hqChildQuery());
+  } catch {
+    return;
+  }
+  const items = parseHqQueryRows(rows).slice(0, TODAY_LIMIT);
+  if (typeof data.pull === "function") {
+    for (const item of items) {
+      try {
+        const pulled = await data.pull("[{:block/children [:block/string]}]", [":block/uid", item.uid]);
+        const childStrings = (pulled?.[":block/children"] ?? []).map((child) => child?.[":block/string"]);
+        item.due = parseDueFromChildren(childStrings);
+      } catch {
+      }
+    }
+  }
+  const summary = items.length === 0 ? "HQ: no replica tasks found" : `HQ replicas (${items.length}):
+${items.map((item) => `- ${item.name}${item.due ? ` (due ${item.due})` : ""}`).join("\n")}`;
+  console.info(summary);
+  notify(windowLike, summary);
+}
+async function insertHqMarker({ extensionAPI, roamAlphaAPI, windowLike, chip } = {}) {
+  const focused = extensionAPI?.ui?.getFocusedBlock?.() ?? roamAlphaAPI?.ui?.getFocusedBlock?.();
+  const uid = focused?.["block-uid"] ?? focused?.blockUid ?? null;
+  if (typeof uid !== "string" || uid === "") return { inserted: false, reason: "no-focus" };
+  const data = roamAlphaAPI?.data;
+  if (typeof data?.pull !== "function" || typeof data?.block?.create !== "function") {
+    return { inserted: false, reason: "roam-data-unavailable" };
+  }
+  let pulled;
+  try {
+    pulled = await data.pull(
+      "[:block/string {:block/children [:block/string]}]",
+      [":block/uid", uid]
+    );
+  } catch {
+    return { inserted: false, reason: "pull-failed" };
+  }
+  const string = pulled?.[":block/string"];
+  if (typeof string !== "string") return { inserted: false, reason: "unknown-block" };
+  if (isBtAttrString(string)) return { inserted: false, reason: "bt-attr-owned" };
+  const ownership = await classifyOwnership({ uid, string }, { windowLike });
+  if (ownership !== "ordinary") return { inserted: false, reason: `ownership-${ownership}` };
+  if (!isTodoParentString(string)) return { inserted: false, reason: "not-task-parent" };
+  const children = Array.isArray(pulled?.[":block/children"]) ? pulled[":block/children"] : [];
+  const childStrings = children.map((child) => child?.[":block/string"]);
+  if (childStrings.some(isHqChildString)) return { inserted: false, reason: "already-marked" };
+  const childUid = roamAlphaAPI?.util?.generateUID?.();
+  if (typeof childUid === "string") chip?.recordEcho(childUid, HQ_MARKER_PREFIX);
+  try {
+    await data.block.create({
+      location: { "parent-uid": uid, order: children.length },
+      block: {
+        string: HQ_MARKER_PREFIX,
+        ...typeof childUid === "string" ? { uid: childUid } : {}
+      }
+    });
+  } catch {
+    return { inserted: false, reason: "create-failed" };
+  }
+  if (typeof childUid === "string") chip?.recordEcho(childUid, HQ_MARKER_PREFIX);
+  void chip?.refreshIndex?.()?.catch?.(() => {
   });
+  return { inserted: true, uid: childUid ?? null };
+}
+function createCommands({ extensionAPI, roamAlphaAPI, chip, version = "0.1.0", windowLike } = {}) {
+  return [
+    {
+      label: COMMAND_LABELS.today,
+      callback: () => showToday({ roamAlphaAPI, windowLike })
+    },
+    {
+      label: COMMAND_LABELS.insertMarker,
+      callback: () => insertHqMarker({ extensionAPI, roamAlphaAPI, windowLike, chip })
+    },
+    {
+      label: COMMAND_LABELS.version,
+      callback: () => {
+        const message = `roam-hq ${version}`;
+        console.info(message);
+        notify(windowLike, message);
+      }
+    }
+  ];
+}
+async function installCommands({ extensionAPI, roamAlphaAPI, lifecycle, chip, version, windowLike }) {
+  for (const command of createCommands({ extensionAPI, roamAlphaAPI, chip, version, windowLike })) {
+    await lifecycle.command(extensionAPI.ui.commandPalette, command);
+  }
+}
+
+// src/chip.js
+var METADATA_PAGE_TITLE = "roam/hq/metadata";
+var METADATA_WATCH_PATTERN = "[:block/uid {:block/children [:block/uid :block/string]}]";
+var BLOCK_SELECTOR = ".roam-block[data-uid], .rm-block-ref[data-uid]";
+var ECHO_LIMIT = 100;
+function createChipController({ extensionAPI, roamAlphaAPI, lifecycle, windowLike } = {}) {
+  const replicaUids = /* @__PURE__ */ new Set();
+  const echoes = [];
+  const chips = /* @__PURE__ */ new Set();
+  let installed = false;
+  const doc = windowLike?.document ?? (typeof document !== "undefined" ? document : void 0);
+  function recordEcho(uid, string) {
+    if (typeof uid !== "string" || uid === "" || typeof string !== "string") return;
+    echoes.push({ uid, string });
+    if (echoes.length > ECHO_LIMIT) echoes.splice(0, echoes.length - ECHO_LIMIT);
+  }
+  function consumeEcho(uid) {
+    const index = echoes.findIndex((entry) => entry.uid === uid);
+    if (index === -1) return false;
+    echoes.splice(index, 1);
+    return true;
+  }
+  function isEnabled() {
+    return extensionAPI?.settings?.get?.(SETTING_IDS.enabled) !== false;
+  }
+  function chipLabel() {
+    const value = extensionAPI?.settings?.get?.(SETTING_IDS.chipLabel);
+    return typeof value === "string" && value !== "" ? value : SETTING_DEFAULTS.chipLabel;
+  }
+  async function refreshIndex() {
+    const data = roamAlphaAPI?.data;
+    if (typeof data?.q !== "function") return;
+    let queryUids = [];
+    try {
+      const rows = await data.q(hqChildQuery());
+      queryUids = (Array.isArray(rows) ? rows : []).map((row) => Array.isArray(row) ? row[0] : null).filter((uid) => typeof uid === "string" && uid !== "");
+    } catch {
+      queryUids = [];
+    }
+    let metadataUids = [];
+    try {
+      metadataUids = parseMetadataUidList(await pullMetadataPage(data));
+    } catch {
+      metadataUids = [];
+    }
+    replicaUids.clear();
+    for (const uid of unionReplicaUids(metadataUids, queryUids)) replicaUids.add(uid);
+  }
+  function appendChip(blockElement, uid) {
+    if (!isEnabled() || !doc) return;
+    const host = blockElement.querySelector?.(".rm-block-main") ?? blockElement;
+    if (typeof host?.append !== "function") return;
+    if (host.querySelector?.(".hq-root")) return;
+    const chip = doc.createElement("span");
+    chip.className = "hq-root";
+    chip.dataset.hqUid = uid;
+    chip.textContent = chipLabel();
+    host.append(chip);
+    chips.add(chip);
+  }
+  function paintFromNode(node) {
+    if (!isEnabled() || !node || node.nodeType !== 1) return;
+    const elements = [];
+    if (typeof node.matches === "function" && node.matches(BLOCK_SELECTOR)) elements.push(node);
+    if (typeof node.querySelectorAll === "function") {
+      elements.push(...node.querySelectorAll(BLOCK_SELECTOR));
+    }
+    for (const element of elements) {
+      const uid = element.getAttribute("data-uid");
+      if (typeof uid !== "string" || uid === "") continue;
+      if (consumeEcho(uid)) continue;
+      if (!replicaUids.has(uid)) continue;
+      appendChip(element, uid);
+    }
+  }
+  function handleMutations(mutations) {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) paintFromNode(node);
+    }
+  }
+  function paintExisting() {
+    if (typeof doc?.querySelectorAll !== "function") return;
+    for (const element of doc.querySelectorAll(BLOCK_SELECTOR)) paintFromNode(element);
+  }
+  function install() {
+    if (installed) return;
+    if (!doc?.body || !roamAlphaAPI?.data) return;
+    const ObserverCtor = windowLike?.MutationObserver ?? globalThis.MutationObserver;
+    if (typeof ObserverCtor !== "function") return;
+    installed = true;
+    void refreshIndex().then(paintExisting, () => {
+    });
+    const observer = new ObserverCtor(handleMutations);
+    lifecycle.observer(observer, doc.body, { childList: true, subtree: true });
+    lifecycle.add(() => {
+      for (const chip of chips) chip.remove?.();
+      chips.clear();
+      installed = false;
+    });
+    if (typeof roamAlphaAPI.data.addPullWatch === "function" && typeof roamAlphaAPI.data.pull === "function") {
+      void roamAlphaAPI.data.pull("[:block/uid]", [":node/title", METADATA_PAGE_TITLE]).then((page) => {
+        if (!page?.[":block/uid"]) return;
+        lifecycle.pullWatch(
+          roamAlphaAPI.data,
+          METADATA_WATCH_PATTERN,
+          [":node/title", METADATA_PAGE_TITLE],
+          () => {
+            void refreshIndex().catch(() => {
+            });
+          }
+        );
+      }).catch(() => {
+      });
+    }
+  }
+  return {
+    install,
+    refreshIndex,
+    recordEcho,
+    get replicaUids() {
+      return replicaUids;
+    }
+  };
 }
 
 // src/extension.js
@@ -132,11 +514,16 @@ async function onload({ extensionAPI, extension }) {
   if (activeLifecycle) await activeLifecycle.dispose();
   const lifecycle = createLifecycle();
   activeLifecycle = lifecycle;
+  const version = extension?.version || "0.1.0";
+  const windowLike = typeof window !== "undefined" ? window : void 0;
+  const roamAlphaAPI = windowLike?.roamAlphaAPI;
   try {
     await initializeSettings(extensionAPI);
     await lifecycle.settingsPanel(extensionAPI, createSettingsPanel());
-    await installExampleFeature({ extensionAPI, lifecycle });
-    console.info(`[example-extension] Loaded v${extension?.version || "development"}`);
+    const chip = createChipController({ extensionAPI, roamAlphaAPI, lifecycle, windowLike });
+    await installCommands({ extensionAPI, roamAlphaAPI, lifecycle, chip, version, windowLike });
+    chip.install();
+    console.info(`[roam-hq] Loaded v${version}`);
   } catch (error) {
     if (activeLifecycle === lifecycle) activeLifecycle = null;
     await lifecycle.dispose().catch((cleanupError) => console.error(cleanupError));
@@ -151,7 +538,7 @@ async function onunload() {
   const lifecycle = activeLifecycle;
   activeLifecycle = null;
   if (lifecycle) await lifecycle.dispose();
-  console.info("[example-extension] Unloaded");
+  console.info("[roam-hq] Unloaded");
 }
 var extension_default = { onload, onunload };
 export {

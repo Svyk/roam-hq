@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import extension from "../src/extension.js";
+import { COMMAND_LABELS } from "../src/commands.js";
 
 function fakeExtensionApi() {
   const values = new Map();
@@ -36,12 +37,12 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
   await extension.onunload();
   await extension.onunload();
 
-  assert.equal(api.calls.filter(([name]) => name === "command:add").length, 1);
-  assert.equal(api.calls.filter(([name]) => name === "command:remove").length, 1);
+  assert.equal(api.calls.filter(([name]) => name === "command:add").length, 3);
+  assert.equal(api.calls.filter(([name]) => name === "command:remove").length, 3);
   assert.deepEqual(api.calls.slice(0, 3), [
-    ["setting:set", "include-timestamp", true],
-    ["panel:create", "Example Extension"],
-    ["command:add", "Example Extension: Say hello"],
+    ["setting:set", "enabled", true],
+    ["setting:set", "chip-label", "HQ"],
+    ["panel:create", "HQ Replica"],
   ]);
 });
 
@@ -52,8 +53,30 @@ test("a second load disposes the previous runtime before registering again", asy
   await extension.onload({ extensionAPI: firstApi, extension: { version: "one" } });
   const cleanup = await extension.onload({ extensionAPI: secondApi, extension: { version: "two" } });
 
-  assert.equal(firstApi.calls.filter(([name]) => name === "command:remove").length, 1);
-  assert.equal(secondApi.calls.filter(([name]) => name === "command:add").length, 1);
+  assert.equal(firstApi.calls.filter(([name]) => name === "command:remove").length, 3);
+  assert.equal(secondApi.calls.filter(([name]) => name === "command:add").length, 3);
   await cleanup();
 });
 
+test("panel uses the HQ Replica tab title and registers the three HQ commands", async () => {
+  const api = fakeExtensionApi();
+  const cleanup = await extension.onload({ extensionAPI: api, extension: { version: "test" } });
+
+  const panelCall = api.calls.find(([name]) => name === "panel:create");
+  assert.equal(panelCall[1], "HQ Replica");
+
+  const labels = api.calls.filter(([name]) => name === "command:add").map(([, label]) => label);
+  assert.deepEqual(labels, [COMMAND_LABELS.today, COMMAND_LABELS.insertMarker, COMMAND_LABELS.version]);
+  assert.deepEqual(labels, ["HQ: today", "HQ: insert marker", "HQ: version"]);
+  for (const label of labels) {
+    assert.ok(!label.includes("Say hello"));
+    assert.ok(!label.includes("Example Extension"));
+  }
+  await cleanup();
+});
+
+test("loading without roamAlphaAPI does not throw", async () => {
+  const api = fakeExtensionApi();
+  const cleanup = await extension.onload({ extensionAPI: api, extension: { version: "test" } });
+  await cleanup();
+});

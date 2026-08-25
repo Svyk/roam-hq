@@ -1,19 +1,21 @@
-# Roam Extension Template
+# HQ Replica
 
-A public-ready, zero-runtime-dependency starting point for a Roam Depot extension. The source is modular; the build emits the root Depot files and an identical `deploy/` directory for GitHub Pages.
+A Roam Depot extension that paints an **HQ** chip on HQ for Action replica TODO blocks and adds three command-palette commands. It started from the `roam-extension-template` scaffold and keeps that lifecycle boundary intact.
 
-## Start a new extension
-
-1. Create a repository from this GitHub template.
-2. Replace `roam-extension-template`, `Example Extension`, `example-extension`, and the package description.
-3. Replace the example feature and settings while keeping the lifecycle boundary.
-4. Run `npm run check` with Node.js 20 or newer.
-5. Commit the generated root `extension.js`, `extension.css`, and `deploy/` artifacts.
-6. Enable GitHub Pages with **GitHub Actions** as its source.
-
-Never put API keys, graph tokens, private prompts, or graph data in source code. Store user-entered configuration with `extensionAPI.settings`; review whether a setting is suitable for graph sync before using it for sensitive credentials.
+Replica identity is a bare `HQ::` child block under a TODO/DONE parent, plus an optional uid index on the `roam/hq/metadata` page. v1's only write is appending that `HQ::` child via the insert-marker command — never TODO/DONE, `BT_attr*`, or `#[[task-status/…]]`. See `docs/task-plugin-contract.md` for the coexistence boundary with Better Tasks, Task Status Tags, roam-auto-attribute, and roam-grid.
 
 ## Commands
+
+- `HQ: today` — list replica task names (with any `BT_attrDue::` text), capped at 20. No network.
+- `HQ: insert marker` — append a bare `HQ::` child under the focused TODO/DONE block. Fails closed on `BT_attr*` blocks, Better Tasks-owned blocks, ambiguous ownership, or an existing marker.
+- `HQ: version` — log and toast the running version.
+
+## Settings
+
+- **Enabled** (switch, default on) — paint HQ chips.
+- **Chip label** (text, default `HQ`) — chip text.
+
+## Development
 
 ```bash
 npm run dev    # initial build, then rebuild src/ changes
@@ -30,13 +32,15 @@ Run `npm ci --ignore-scripts --no-audit --no-fund` once after cloning and whenev
 
 The secret scanner covers common Roam, OpenAI, Anthropic, GitHub, Google, AWS, Slack, and private-key formats. Fix a finding rather than suppressing it. For a genuinely synthetic false positive, put `secret-scan: allow RULE-ID -- REASON` on the same or immediately preceding line; the reason must contain at least eight characters and is reported by CI.
 
+Never put API keys, graph tokens, private prompts, or graph data in source code. Store user-entered configuration with `extensionAPI.settings`; review whether a setting is suitable for graph sync before using it for sensitive credentials.
+
 ## Roam lifecycle
 
 `src/extension.js` exports `{ onload, onunload }` as the default export, as required by Roam. `onload` also returns a cleanup callback. Both paths share one idempotent lifecycle instance, so reloads cannot leave a second active runtime.
 
 Roam automatically removes extension-scoped command palette commands, slash commands, the settings panel, and `extension.css`. `src/lifecycle.js` also explicitly unregisters commands and owns resources Roam does not remove: pull watches, DOM nodes, listeners, observers, timeouts, and intervals. Add every new long-lived resource to this lifecycle.
 
-The settings example follows the current Extension API contract: `get` returns `null` for an unset key, `set` persists a JSON value, and `settings.panel.create` automatically stores switch/input/select controls by row `id`.
+The settings panel follows the current Extension API contract: `get` returns `null` for an unset key, `set` persists a JSON value, and `settings.panel.create` automatically stores switch/input/select controls by row `id`.
 
 Reference: [Roam Depot/Extension API](https://roamdocs.fyi/developer-documentation/roam-depot-extension-api).
 

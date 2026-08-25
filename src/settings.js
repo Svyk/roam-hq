@@ -1,32 +1,39 @@
 export const SETTING_IDS = Object.freeze({
-  includeTimestamp: "include-timestamp",
+  enabled: "enabled",
+  chipLabel: "chip-label",
+});
+
+export const SETTING_DEFAULTS = Object.freeze({
+  enabled: true,
+  chipLabel: "HQ",
 });
 
 export async function initializeSettings(extensionAPI) {
-  if (
-    extensionAPI.settings.canSet !== false
-    && extensionAPI.settings.get(SETTING_IDS.includeTimestamp) == null
-  ) {
-    await extensionAPI.settings.set(SETTING_IDS.includeTimestamp, true);
+  if (extensionAPI.settings.canSet === false) return;
+  if (extensionAPI.settings.get(SETTING_IDS.enabled) == null) {
+    await extensionAPI.settings.set(SETTING_IDS.enabled, SETTING_DEFAULTS.enabled);
+  }
+  if (extensionAPI.settings.get(SETTING_IDS.chipLabel) == null) {
+    await extensionAPI.settings.set(SETTING_IDS.chipLabel, SETTING_DEFAULTS.chipLabel);
   }
 }
 
 export function createSettingsPanel() {
   return {
-    tabTitle: "Example Extension",
+    tabTitle: "HQ Replica",
     settings: [
       {
-        id: SETTING_IDS.includeTimestamp,
-        name: "Include timestamp",
-        description: "Include the current time in the example command's console greeting.",
-        action: {
-          type: "switch",
-          onChange: (event) => {
-            console.info("[example-extension] Include timestamp:", event.target.checked);
-          },
-        },
+        id: SETTING_IDS.enabled,
+        name: "Enabled",
+        description: "Paint HQ chips on replica TODO blocks.",
+        action: { type: "switch" },
+      },
+      {
+        id: SETTING_IDS.chipLabel,
+        name: "Chip label",
+        description: "Text shown inside the replica chip.",
+        action: { type: "input" },
       },
     ],
   };
 }
-

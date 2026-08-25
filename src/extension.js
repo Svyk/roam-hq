@@ -1,6 +1,7 @@
 import { createLifecycle } from "./lifecycle.js";
-import { installExampleFeature } from "./feature.js";
 import { createSettingsPanel, initializeSettings } from "./settings.js";
+import { installCommands } from "./commands.js";
+import { createChipController } from "./chip.js";
 
 let activeLifecycle = null;
 
@@ -10,11 +11,16 @@ export async function onload({ extensionAPI, extension }) {
 
   const lifecycle = createLifecycle();
   activeLifecycle = lifecycle;
+  const version = extension?.version || "0.1.0";
+  const windowLike = typeof window !== "undefined" ? window : undefined;
+  const roamAlphaAPI = windowLike?.roamAlphaAPI;
   try {
     await initializeSettings(extensionAPI);
     await lifecycle.settingsPanel(extensionAPI, createSettingsPanel());
-    await installExampleFeature({ extensionAPI, lifecycle });
-    console.info(`[example-extension] Loaded v${extension?.version || "development"}`);
+    const chip = createChipController({ extensionAPI, roamAlphaAPI, lifecycle, windowLike });
+    await installCommands({ extensionAPI, roamAlphaAPI, lifecycle, chip, version, windowLike });
+    chip.install();
+    console.info(`[roam-hq] Loaded v${version}`);
   } catch (error) {
     if (activeLifecycle === lifecycle) activeLifecycle = null;
     await lifecycle.dispose().catch((cleanupError) => console.error(cleanupError));
@@ -32,8 +38,7 @@ export async function onunload() {
   const lifecycle = activeLifecycle;
   activeLifecycle = null;
   if (lifecycle) await lifecycle.dispose();
-  console.info("[example-extension] Unloaded");
+  console.info("[roam-hq] Unloaded");
 }
 
 export default { onload, onunload };
-

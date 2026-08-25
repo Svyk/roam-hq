@@ -1,9 +1,11 @@
-/* Roam injects this stylesheet on load and removes it on unload. */
-:root {
-  --example-extension-accent: var(--roam-color-primary, #106ba3);
+/* HQ Replica chip. Every rule is scoped to the extension-owned .hq-root span. */
+.hq-root {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0.7;
+  user-select: none;
+  pointer-events: none;
+  color: var(--roam-color-primary, #106ba3);
 }
-
-.example-extension__accent {
-  color: var(--example-extension-accent);
-}
-
