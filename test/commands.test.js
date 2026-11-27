@@ -67,7 +67,7 @@ test("insert marker appends a bare HQ:: child under a TODO parent", async () => 
   assert.equal(result.inserted, true);
   assert.equal(createCalls.length, 1);
   assert.deepEqual(createCalls[0], {
-    location: { "parent-uid": "todo123xxx", order: 1 },
+    location: { "parent-uid": "todo123xxx", order: "last" },
     block: { string: "HQ::", uid: "zzz999yyy" },
   });
   assert.ok(echoes.length >= 1);

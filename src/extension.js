@@ -2,6 +2,7 @@ import { createLifecycle } from "./lifecycle.js";
 import { createSettingsPanel, initializeSettings } from "./settings.js";
 import { installCommands } from "./commands.js";
 import { createChipController } from "./chip.js";
+import { createHqExtensionTools, installHqExtensionTools } from "./extension-tools.js";
 
 let activeLifecycle = null;
 
@@ -16,9 +17,20 @@ export async function onload({ extensionAPI, extension }) {
   const roamAlphaAPI = windowLike?.roamAlphaAPI;
   try {
     await initializeSettings(extensionAPI);
+    if (lifecycle.disposed) return async () => {};
     await lifecycle.settingsPanel(extensionAPI, createSettingsPanel());
+    if (lifecycle.disposed) return async () => {};
     const chip = createChipController({ extensionAPI, roamAlphaAPI, lifecycle, windowLike });
     await installCommands({ extensionAPI, roamAlphaAPI, lifecycle, chip, version, windowLike });
+    if (lifecycle.disposed) return async () => {};
+    if (windowLike) {
+      lifecycle.add(
+        installHqExtensionTools(
+          windowLike,
+          createHqExtensionTools({ roamAlphaAPI, windowLike, chip, version }),
+        ),
+      );
+    }
     chip.install();
     console.info(`[roam-hq] Loaded v${version}`);
   } catch (error) {

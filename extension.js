@@ -219,6 +219,10 @@ function parseMetadataUidList(pulledTree) {
   }
   return uids;
 }
+async function queryHqParentRows(dataApi) {
+  if (typeof dataApi?.q !== "function") return [];
+  return dataApi.q(hqChildQuery());
+}
 async function pullMetadataPage(dataApi) {
   if (typeof dataApi?.pull !== "function") return null;
   return dataApi.pull(
@@ -312,49 +316,80 @@ ${items.map((item) => `- ${item.name}${item.due ? ` (due ${item.due})` : ""}`).j
   console.info(summary);
   notify(windowLike, summary);
 }
-async function insertHqMarker({ extensionAPI, roamAlphaAPI, windowLike, chip } = {}) {
-  const focused = extensionAPI?.ui?.getFocusedBlock?.() ?? roamAlphaAPI?.ui?.getFocusedBlock?.();
-  const uid = focused?.["block-uid"] ?? focused?.blockUid ?? null;
-  if (typeof uid !== "string" || uid === "") return { inserted: false, reason: "no-focus" };
+var inFlightMarkerUids = /* @__PURE__ */ new Map();
+async function withMarkerUidLock(uid, roamAlphaAPI, fn) {
+  const prev = inFlightMarkerUids.get(uid) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  inFlightMarkerUids.set(uid, chained);
+  await prev;
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request === "function") {
+      const graph = roamAlphaAPI?.graph?.name || "default";
+      return await locks.request(`roam-hq:mark:${graph}:${uid}`, async () => await fn());
+    }
+    return await fn();
+  } finally {
+    release();
+    if (inFlightMarkerUids.get(uid) === chained) {
+      inFlightMarkerUids.delete(uid);
+    }
+  }
+}
+async function insertHqMarkerForUid({ uid, roamAlphaAPI, windowLike, chip, userUid } = {}) {
+  const cleanUid = typeof uid === "string" ? uid.trim() : "";
+  if (!cleanUid) return { inserted: false, reason: "missing-uid" };
   const data = roamAlphaAPI?.data;
   if (typeof data?.pull !== "function" || typeof data?.block?.create !== "function") {
     return { inserted: false, reason: "roam-data-unavailable" };
   }
-  let pulled;
-  try {
-    pulled = await data.pull(
-      "[:block/string {:block/children [:block/string]}]",
-      [":block/uid", uid]
-    );
-  } catch {
-    return { inserted: false, reason: "pull-failed" };
-  }
-  const string = pulled?.[":block/string"];
-  if (typeof string !== "string") return { inserted: false, reason: "unknown-block" };
-  if (isBtAttrString(string)) return { inserted: false, reason: "bt-attr-owned" };
-  const ownership = await classifyOwnership({ uid, string }, { windowLike });
-  if (ownership !== "ordinary") return { inserted: false, reason: `ownership-${ownership}` };
-  if (!isTodoParentString(string)) return { inserted: false, reason: "not-task-parent" };
-  const children = Array.isArray(pulled?.[":block/children"]) ? pulled[":block/children"] : [];
-  const childStrings = children.map((child) => child?.[":block/string"]);
-  if (childStrings.some(isHqChildString)) return { inserted: false, reason: "already-marked" };
-  const childUid = roamAlphaAPI?.util?.generateUID?.();
-  if (typeof childUid === "string") chip?.recordEcho(childUid, HQ_MARKER_PREFIX);
-  try {
-    await data.block.create({
-      location: { "parent-uid": uid, order: children.length },
-      block: {
-        string: HQ_MARKER_PREFIX,
-        ...typeof childUid === "string" ? { uid: childUid } : {}
-      }
+  return withMarkerUidLock(cleanUid, roamAlphaAPI, async () => {
+    let pulled;
+    try {
+      pulled = await data.pull(
+        "[:block/string {:block/children [:block/string]}]",
+        [":block/uid", cleanUid]
+      );
+    } catch {
+      return { inserted: false, reason: "pull-failed" };
+    }
+    const string = pulled?.[":block/string"];
+    if (typeof string !== "string") return { inserted: false, reason: "unknown-block" };
+    if (isBtAttrString(string)) return { inserted: false, reason: "bt-attr-owned" };
+    const ownership = await classifyOwnership({ uid: cleanUid, string }, { windowLike });
+    if (ownership !== "ordinary") return { inserted: false, reason: `ownership-${ownership}` };
+    if (!isTodoParentString(string)) return { inserted: false, reason: "not-task-parent" };
+    const children = Array.isArray(pulled?.[":block/children"]) ? pulled[":block/children"] : [];
+    const childStrings = children.map((child) => child?.[":block/string"]);
+    if (childStrings.some(isHqChildString)) return { inserted: false, reason: "already-marked" };
+    const childUid = roamAlphaAPI?.util?.generateUID?.();
+    if (typeof childUid === "string") chip?.recordEcho(childUid, HQ_MARKER_PREFIX);
+    try {
+      await data.block.create({
+        location: { "parent-uid": cleanUid, order: "last" },
+        block: {
+          string: HQ_MARKER_PREFIX,
+          ...typeof childUid === "string" ? { uid: childUid } : {},
+          ...typeof userUid === "string" && userUid.trim() ? { "user-uid": userUid.trim() } : {}
+        }
+      });
+    } catch {
+      return { inserted: false, reason: "create-failed" };
+    }
+    void chip?.refreshIndex?.()?.catch?.(() => {
     });
-  } catch {
-    return { inserted: false, reason: "create-failed" };
-  }
-  if (typeof childUid === "string") chip?.recordEcho(childUid, HQ_MARKER_PREFIX);
-  void chip?.refreshIndex?.()?.catch?.(() => {
+    return { inserted: true, uid: childUid ?? null };
   });
-  return { inserted: true, uid: childUid ?? null };
+}
+async function insertHqMarker({ extensionAPI, roamAlphaAPI, windowLike, chip } = {}) {
+  const focused = extensionAPI?.ui?.getFocusedBlock?.() ?? roamAlphaAPI?.ui?.getFocusedBlock?.();
+  const uid = focused?.["block-uid"] ?? focused?.blockUid ?? null;
+  if (typeof uid !== "string" || uid === "") return { inserted: false, reason: "no-focus" };
+  return insertHqMarkerForUid({ uid, roamAlphaAPI, windowLike, chip });
 }
 function createCommands({ extensionAPI, roamAlphaAPI, chip, version = "0.1.0", windowLike } = {}) {
   return [
@@ -507,6 +542,123 @@ function createChipController({ extensionAPI, roamAlphaAPI, lifecycle, windowLik
   };
 }
 
+// src/extension-tools.js
+var EXTENSION_TOOLS_KEY = "roam-hq";
+function clampLimit(raw, fallback = 50, max = 200) {
+  if (!Number.isInteger(raw)) return fallback;
+  return Math.max(1, Math.min(max, raw));
+}
+function createHqExtensionTools({ roamAlphaAPI, windowLike, chip, version = "0.1.0" } = {}) {
+  return {
+    name: "HQ Replica",
+    version,
+    description: "List HQ for Action replica tasks and safely mark existing TODO/DONE blocks with an HQ marker child.",
+    group: "Tasks",
+    tools: [
+      {
+        name: "hq_list_replicas",
+        readOnly: true,
+        description: "List Roam TODO/DONE tasks carrying an HQ replica marker (combining child queries and roam/hq/metadata), including status and due date.",
+        parameters: {
+          type: "object",
+          properties: {
+            limit: { type: "integer", minimum: 1, maximum: 200, description: "Max replica tasks to return (default 50)." }
+          },
+          additionalProperties: false
+        },
+        async execute({ limit } = {}) {
+          const data = roamAlphaAPI?.data;
+          if (typeof data?.q !== "function") {
+            return { ok: false, error: "Roam data API unavailable." };
+          }
+          const cap = clampLimit(limit, 50, 200);
+          const rows = await queryHqParentRows(data) || [];
+          const byUidString = /* @__PURE__ */ new Map();
+          const queryUids = [];
+          for (const row of rows) {
+            if (!Array.isArray(row)) continue;
+            const [uid, str] = row;
+            if (typeof uid !== "string" || typeof str !== "string") continue;
+            if (!byUidString.has(uid)) {
+              byUidString.set(uid, str);
+              queryUids.push(uid);
+            }
+          }
+          let metaUids = [];
+          try {
+            const metaTree = await pullMetadataPage(data);
+            metaUids = parseMetadataUidList(metaTree);
+          } catch {
+            metaUids = [];
+          }
+          const allUids = unionReplicaUids(queryUids, metaUids);
+          const replicas = [];
+          for (const uid of allUids) {
+            let blockString = byUidString.get(uid) ?? null;
+            let due = null;
+            if (typeof data.pull === "function") {
+              try {
+                const pulled = await data.pull(
+                  "[:block/string {:block/children [:block/string]}]",
+                  [":block/uid", uid]
+                );
+                if (typeof pulled?.[":block/string"] === "string") {
+                  blockString = pulled[":block/string"];
+                }
+                const childStrings = (pulled?.[":block/children"] ?? []).map((child) => child?.[":block/string"]);
+                due = parseDueFromChildren(childStrings);
+              } catch {
+              }
+            }
+            if (!isTodoParentString(blockString)) continue;
+            replicas.push({
+              uid,
+              status: blockString.startsWith(DONE_MACRO) ? "DONE" : "TODO",
+              name: stripTaskMacros(blockString),
+              due
+            });
+          }
+          const slice = replicas.slice(0, cap);
+          return {
+            ok: true,
+            replicas: slice,
+            count: slice.length,
+            total: replicas.length,
+            truncated: replicas.length > slice.length
+          };
+        }
+      },
+      {
+        name: "hq_mark_replica",
+        description: "Append a bare HQ marker child block under an existing ordinary TODO/DONE block by uid. Refuses plain blocks, BT_attr*, non-ordinary blocks, and already-marked tasks.",
+        parameters: {
+          type: "object",
+          required: ["uid"],
+          properties: {
+            uid: { type: "string", minLength: 1, description: "Block uid of an existing TODO/DONE task." }
+          },
+          additionalProperties: false
+        },
+        async execute({ uid } = {}, context) {
+          const userUid = typeof context?.tokenUserUid === "string" && context.tokenUserUid.trim() ? context.tokenUserUid.trim() : void 0;
+          return insertHqMarkerForUid({ uid, roamAlphaAPI, windowLike, chip, userUid });
+        }
+      }
+    ]
+  };
+}
+function installHqExtensionTools(win, registration) {
+  if (!win) return () => {
+  };
+  const registry = win.RoamExtensionTools = win.RoamExtensionTools || {};
+  registry[EXTENSION_TOOLS_KEY] = registration;
+  return () => {
+    if (win.RoamExtensionTools?.[EXTENSION_TOOLS_KEY] === registration) {
+      delete win.RoamExtensionTools[EXTENSION_TOOLS_KEY];
+    }
+  };
+}
+
 // src/extension.js
 var activeLifecycle = null;
 async function onload({ extensionAPI, extension }) {
@@ -519,9 +671,23 @@ async function onload({ extensionAPI, extension }) {
   const roamAlphaAPI = windowLike?.roamAlphaAPI;
   try {
     await initializeSettings(extensionAPI);
+    if (lifecycle.disposed) return async () => {
+    };
     await lifecycle.settingsPanel(extensionAPI, createSettingsPanel());
+    if (lifecycle.disposed) return async () => {
+    };
     const chip = createChipController({ extensionAPI, roamAlphaAPI, lifecycle, windowLike });
     await installCommands({ extensionAPI, roamAlphaAPI, lifecycle, chip, version, windowLike });
+    if (lifecycle.disposed) return async () => {
+    };
+    if (windowLike) {
+      lifecycle.add(
+        installHqExtensionTools(
+          windowLike,
+          createHqExtensionTools({ roamAlphaAPI, windowLike, chip, version })
+        )
+      );
+    }
     chip.install();
     console.info(`[roam-hq] Loaded v${version}`);
   } catch (error) {
