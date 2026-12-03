@@ -552,8 +552,17 @@ function createHqExtensionTools({ roamAlphaAPI, windowLike, chip, version = "0.1
   return {
     name: "HQ Replica",
     version,
-    description: "List HQ for Action replica tasks and safely mark existing TODO/DONE blocks with an HQ marker child.",
+    description: "Finds Roam TODO/DONE tasks marked as HQ for Action replicas and adds the HQ:: marker to an existing task.",
     group: "Tasks",
+    guide: "A replica is a {{[[TODO]]}} or {{[[DONE]]}} block with a bare `HQ::` child block; replica uids can also be listed on the roam/hq/metadata page. Call hq_list_replicas first: it returns each replica's uid, TODO/DONE status, name and BT_attrDue due date. To mark a task as a replica, call hq_mark_replica with the task block's uid; it appends the `HQ::` child and refuses plain blocks, BT_attr* blocks, Better Tasks-owned or ambiguous blocks, and tasks already marked. Never type `HQ::` children or edit roam/hq/metadata by hand. These tools do not sync with HQ, complete tasks or change due dates; use the task tools for that. No tool removes a marker.",
+    keywords: ["hq", "replica", "replicas", "mirror", "mirrored", "hq for action", "sync", "hq marker", "replica tasks"],
+    examples: [
+      "which tasks are mirrored to HQ",
+      "list my HQ replicas",
+      "mark this task as an HQ replica",
+      "add the HQ marker to this TODO",
+      "which HQ replica tasks are still open"
+    ],
     tools: [
       {
         name: "hq_list_replicas",
